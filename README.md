@@ -1,1609 +1,421 @@
+<div align="center">
+
+# ⚙️ Mini x86 Toolchain
+
+**A from-scratch C toolchain: preprocessor → compiler → assembler → linker**
+
+![Language](https://img.shields.io/badge/language-C99-blue?style=for-the-badge&logo=c)
+![Target](https://img.shields.io/badge/target-x86%20(i386)-orange?style=for-the-badge)
+![Format](https://img.shields.io/badge/output-ELF32-green?style=for-the-badge)
+![Status](https://img.shields.io/badge/status-in%20development-yellow?style=for-the-badge)
+![License](https://img.shields.io/badge/license-see%20LICENSE-lightgrey?style=for-the-badge)
+
+*Turn a tiny C subset into a 32-bit x86 program, with every stage written by hand.*
+
+</div>
+
 ---
 
-# Mini Preprocessor
+## 📖 Table of Contents
 
-The **Preprocessor** is the first stage of the C compilation pipeline.
+- [Overview](#-overview)
+- [Pipeline](#-pipeline)
+- [Project Status](#-project-status)
+- [Folder Structure](#-folder-structure)
+- [Getting Started](#-getting-started)
+- [Usage](#-usage)
+- [Supported Language](#-supported-language)
+- [How Each Stage Works](#-how-each-stage-works)
+- [Code Generation Details](#-code-generation-details)
+- [Roadmap](#-roadmap)
+- [What I'm Learning](#-what-im-learning)
 
-Before the compiler analyzes variables, functions, loops, or syntax, the preprocessor scans the source file and performs a series of textual transformations.
+---
 
-It does **not** understand the C language.
+## 🔍 Overview
 
-<!--Instead, it treats the source file as plain text and processes special directives that begin with the ('#') symbol. -->
+This project builds the same chain of tools that GCC uses behind the scenes, but small enough to read in one sitting. Each stage is its own program, can be tested alone, and passes plain text or bytes to the next stage.
 
-Examples include:
+| Tool | Name | Like in GCC | Input | Output |
+|:----:|:----:|:-----------:|:-----:|:------:|
+| 🧹 Preprocessor | `mpp` | `cpp` | `.c` | `.i` |
+| 🧠 Compiler | `mcc` | `cc1` | `.i` | `.s` |
+| 🔧 Assembler | `mas` | `as` | `.s` | `.o` |
+| 🔗 Linker | `mld` | `ld` | `.o` | executable |
+
+**Key design choices**
+
+| Choice | Decision | Why |
+|--------|----------|-----|
+| Target CPU | 32-bit x86 (i386) | Fewer registers, simpler encoding than x86-64 |
+| OS / format | Linux, ELF32 | Well documented, easy to inspect with `readelf` |
+| Language | C99 | Matches the "build it in C" goal, no dependencies |
+| Assembly syntax | Intel (NASM-like) | Easier to read than AT&T |
+| Host OS | Windows (MinGW) or Linux | Builds with plain `gcc` |
+
+---
+
+## 🔄 Pipeline
+
+```mermaid
+flowchart LR
+    A[/"📄 source.c"/] --> B["🧹 Preprocessor<br/>(mpp)"]
+    B --> C[/"📄 source.i"/]
+    C --> D["🧠 Compiler<br/>(mcc)"]
+    D --> E[/"📄 source.s"/]
+    E --> F["🔧 Assembler<br/>(mas)"]
+    F --> G[/"📦 source.o"/]
+    G --> H["🔗 Linker<br/>(mld)"]
+    H --> I[/"🚀 executable"/]
+
+    style B fill:#d4edda,stroke:#28a745,color:#000
+    style D fill:#d4edda,stroke:#28a745,color:#000
+    style F fill:#fff3cd,stroke:#ffc107,color:#000
+    style H fill:#fff3cd,stroke:#ffc107,color:#000
+```
+
+> 🟢 Green = implemented  🟡 Yellow = in progress
+
+### Inside the compiler
+
+```mermaid
+flowchart LR
+    S[/"source.i<br/>text"/] --> L["Lexer"]
+    L -->|tokens| P["Parser"]
+    P -->|AST| G["Code Generator"]
+    G --> O[/"source.s<br/>assembly"/]
+```
+
+### A tiny example, end to end
+
+```mermaid
+flowchart TD
+    A["return 1 + 2;"] --> B["Tokens:<br/>RETURN NUM(1) + NUM(2) ;"]
+    B --> C["AST:<br/>Return → BinOp + → Num 1, Num 2"]
+    C --> D["Assembly:<br/>mov eax, 1 / push eax / mov eax, 2 /<br/>mov ecx, eax / pop eax / add eax, ecx"]
+```
+
+If your viewer doesn't render Mermaid, the same pipeline in plain text:
+
+```
+ source.c ──► [ mpp ] ──► source.i ──► [ mcc ] ──► source.s ──► [ mas ] ──► source.o ──► [ mld ] ──► a.out
+             preprocess                 compile                  assemble                   link
+```
+
+---
+
+## 🚦 Project Status
+
+| Stage | Component | Status |
+|:-----:|-----------|:------:|
+| 0 | Common library (`util`, `vec`) | ✅ Done |
+| 1 | Preprocessor | ✅ Done |
+| 2 | Compiler: lexer | ✅ Done |
+| 2 | Compiler: parser + AST | ✅ Done |
+| 2 | Compiler: code generator | ✅ Done |
+| 3 | Assembler | 🚧 In progress |
+| 4 | Linker | 📋 Planned |
+| 5 | Driver (`mpp \| mcc \| mas \| mld`) | 📋 Planned |
+
+---
+
+## 📁 Folder Structure
+
+Folders and files are numbered in the order they run, so the structure reads like the pipeline.
+
+```
+mini-toolchain/
+├── 📄 README.md
+├── 📄 build.bat              # Windows build script
+├── 📄 LICENSE
+│
+├── 📂 00-Common/             # shared helpers
+│   ├── util.h / util.c       #   errors, safe malloc, file I/O
+│   └── vec.h  / vec.c        #   dynamic array + growable string
+│
+├── 📂 01-Preprocessor/       # mpp
+│   ├── pp.h / pp.c           #   comments, #define, #include, #ifdef
+│   └── main.c
+│
+├── 📂 02-Compiler/           # mcc
+│   ├── 1_lexer.h / .c        #   text   → tokens
+│   ├── 2_parser.h / .c       #   tokens → AST
+│   ├── 3_ast.h               #   syntax tree node types
+│   ├── 4_codegen.h / .c      #   AST    → x86 assembly
+│   └── main.c
+│
+├── 📂 03-Assembler/          # mas
+│   ├── 1_asm_lexer.h / .c    #   assembly text → tokens
+│   ├── 2_encoder.h / .c      #   instruction   → machine code
+│   ├── 3_symtab.h / .c       #   labels and symbols
+│   ├── 4_object.h            #   object file format
+│   └── main.c
+│
+├── 📂 04-Linker/             # mld
+│   ├── elf.h                 #   ELF32 structures
+│   ├── linker.h / linker.c   #   merge, resolve, relocate
+│   └── main.c
+│
+├── 📂 tests/                 # test inputs per stage
+│   ├── 01-pp/
+│   ├── 02-compiler/
+│   └── 03-asm/
+│
+├── 📂 examples/              # sample programs (hello.c)
+├── 📂 docs/                  # design notes
+└── 📂 build/                 # compiled tools (generated)
+```
+
+---
+
+## 🚀 Getting Started
+
+### Requirements
+
+| Platform | What you need |
+|----------|---------------|
+| Windows | [MinGW-w64 / MSYS2](https://www.msys2.org/) `gcc` in your `PATH` |
+| Linux / WSL | `sudo apt install build-essential` |
+
+### Build
+
+**Windows (cmd):**
+
+```bat
+build.bat
+```
+
+**Manual build of one tool (example: compiler):**
+
+```bat
+gcc -Wall -Wextra -std=c99 -g -I00-Common -I02-Compiler ^
+    02-Compiler\main.c 02-Compiler\1_lexer.c 02-Compiler\2_parser.c ^
+    02-Compiler\4_codegen.c 00-Common\util.c 00-Common\vec.c ^
+    -o build\mcc.exe
+```
+
+> 💡 `-I00-Common` lets every file use `#include "util.h"` and `#include "vec.h"`.
+
+---
+
+## 🧪 Usage
+
+### Run the stages one at a time
+
+```bat
+:: 1. Preprocess
+build\mpp.exe tests\01-pp\test1.c -o build\test1.i
+
+:: 2. Compile to assembly
+build\mcc.exe build\test1.i -o build\test1.s
+
+:: Show the syntax tree instead of assembly
+build\mcc.exe build\test1.i --ast
+```
+
+### Command-line options
+
+| Tool | Command | Options |
+|------|---------|---------|
+| `mpp` | `mpp input.c [-o output.i]` | `-o` output file (default: stdout) |
+| `mcc` | `mcc input.i [--ast] [-o output.s]` | `--ast` print the syntax tree, `-o` output file |
+| `mas` | *coming soon* | |
+| `mld` | *coming soon* | |
+
+### Example
+
+**Input** (`examples/sum.c`)
 
 ```c
-#include <stdio.h>
-
-#define PI 3.14159
-
-#ifdef DEBUG
-
-#ifndef MAX_SIZE
-
-#if VERSION >= 2
-```
-
-After preprocessing is complete, the resulting file contains expanded source code that is then passed to the compiler.
-
----
-
-# Why Does the Preprocessor Exist?
-
-Imagine writing a large C project with hundreds of source files.
-
-Without a preprocessor, every file would need to manually contain thousands of lines of library code.
-
-For example:
-
-```c
-printf();
-scanf();
-malloc();
-free();
-fopen();
-fclose();
-```
-
-Where do these functions come from?
-
-They are declared inside header files such as:
-
-```c
-stdio.h
-stdlib.h
-string.h
-math.h
-```
-
-Instead of copying these declarations into every file manually, programmers simply write:
-
-```c
-#include <stdio.h>
-```
-
-The preprocessor replaces this directive with the contents of the header file before compilation begins.
-
-This dramatically improves code organization, maintainability, and reusability.
-
----
-
-# Responsibilities of the Preprocessor
-
-A C preprocessor performs several important tasks.
-
-| Feature                 | Purpose                                        |
-| ----------------------- | ---------------------------------------------- |
-| Header Inclusion        | Inserts the contents of another file           |
-| Macro Expansion         | Replaces symbolic names with values            |
-| Conditional Compilation | Includes or skips code depending on conditions |
-| Comment Removal         | Removes comments before compilation            |
-| File Inclusion          | Combines multiple source files                 |
-| Line Control            | Maintains line mappings for debugging          |
-
-In this project, these features will be implemented progressively so that each stage can be understood independently.
-
----
-
-# Position of the Preprocessor in the Toolchain
-
-```
-Source Code (.c)
-        │
-        ▼
-+----------------+
-| Preprocessor   |
-+----------------+
-        │
-        ▼
-Preprocessed File (.i)
-        │
-        ▼
-Compiler
-```
-
-The compiler never receives the original `.c` file.
-
-Instead, it receives the **preprocessed source**, where directives have already been handled.
-
----
-
-# Example
-
-Original source file:
-
-```c
-#include <stdio.h>
-
-#define PI 3.14
-
-int main()
-{
-    printf("%f", PI);
-}
-```
-
-After preprocessing, it becomes conceptually similar to:
-
-```c
-/* thousands of lines from stdio.h */
-
-int main()
-{
-    printf("%f", 3.14);
-}
-```
-
-Notice that:
-
-* `#include` disappeared.
-* `#define PI` disappeared.
-* `PI` was replaced with `3.14`.
-
-The compiler only sees the transformed version.
-
----
-
-# High-Level Workflow
-
-The preprocessing stage follows a sequence of operations.
-
-```
-Read Source File
-        │
-        ▼
-Scan Line by Line
-        │
-        ▼
-Identify Preprocessor Directives
-        │
-        ▼
-Process Directives
-        │
-        ▼
-Generate New Source
-        │
-        ▼
-Pass Output to Compiler
-```
-
-Every directive is processed independently before normal compilation begins.
-
----
-
-# Internal Architecture of the Mini Preprocessor
-
-The implementation in this repository is intentionally modular.
-
-```
-                +----------------+
-                | Command Line   |
-                +-------+--------+
-                        |
-                        ▼
-                +----------------+
-                | File Reader    |
-                +-------+--------+
-                        |
-                        ▼
-                +----------------+
-                | Line Scanner   |
-                +-------+--------+
-                        |
-                        ▼
-                +----------------+
-                | Directive      |
-                | Analyzer       |
-                +-------+--------+
-                        |
-                        ▼
-                +----------------+
-                | Output Writer  |
-                +----------------+
-```
-
-Each module has a single responsibility.
-
-This makes the project easier to understand and extend.
-
----
-
-# Module Overview
-
-## 1. File Reader
-
-The first component is responsible for loading the source file from disk.
-
-Responsibilities:
-
-* Open the file.
-* Read its contents.
-* Handle file errors.
-* Store the source as raw text.
-* Pass the data to the scanner.
-
-Input:
-
-```
-main.c
-```
-
-Output:
-
-```
-Raw source code stored in memory
-```
-
-The reader does **not** interpret the contents of the file.
-
-It simply loads bytes into memory.
-
----
-
-## 2. Line Scanner
-
-Once the file is loaded, the scanner processes it one line at a time.
-
-Responsibilities:
-
-* Read individual lines.
-* Detect directives beginning with `#`.
-* Separate normal C code from preprocessing directives.
-
-Example:
-
-```
-#include <stdio.h>
-
-↓
-
-Directive Detected
-```
-
-```
-int x = 10;
-
-↓
-
-Normal C Code
-```
-
-The scanner acts as a traffic controller, deciding how each line should be handled.
-
----
-
-## 3. Directive Analyzer
-
-This module examines every preprocessing directive and determines its meaning.
-
-Examples:
-
-```
-#include
-```
-
-↓
-
-Header inclusion
-
----
-
-```
-#define
-```
-
-↓
-
-Macro definition
-
----
-
-```
-#ifdef
-```
-
-↓
-
-Conditional compilation
-
-Each directive is forwarded to the appropriate handler.
-
----
-
-## 4. Output Writer
-
-After all transformations are complete, the resulting source is written to a new file.
-
-```
-Input
-
-↓
-
-main.c
-
-↓
-
-Preprocessor
-
-↓
-
-main.i
-```
-
-The `.i` file is the input for the next stage of the toolchain.
-
----
-
-# Reader Module (Current Implementation)
-
-At the current stage of development, the repository focuses on implementing the **Reader Module**.
-
-The reader provides the foundation for all future preprocessing operations.
-
-Current capabilities include:
-
-* Reading a source file.
-* Loading the file into memory.
-* Displaying its contents.
-* Error handling for missing files.
-* Basic command-line interface.
-
-Although simple, this component is critical because every later stage depends on correctly loading the source program.
-
----
-
-# Data Flow
-
-```
-Source File
-      │
-      ▼
-Reader
-      │
-      ▼
-Memory Buffer
-      │
-      ▼
-Scanner
-      │
-      ▼
-Directive Processor
-      │
-      ▼
-Output File
-```
-
----
-
-# Header File Inclusion (`#include`)
-
-Header inclusion is one of the most frequently used features in C programming.
-
-Almost every C program begins with one or more `#include` directives:
-
-```c
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-```
-
-Although these directives look simple, they perform an essential role in the compilation process.
-
-The preprocessor replaces each `#include` directive with the **contents of the referenced header file** before the compiler sees the source code.
-
-This process is called **header file inclusion**.
-
----
-
-# Why Do We Need Header Files?
-
-Imagine writing a program that uses the `printf()` function.
-
-```c
-#include <stdio.h>
-
-int main()
-{
-    printf("Hello World");
-}
-```
-
-Where is `printf()` defined?
-
-It is **not** built into the C language.
-
-Instead, `printf()` is declared inside the **Standard Input/Output Library** header:
-
-```c
-stdio.h
-```
-
-That header contains declarations similar to:
-
-```c
-int printf(const char *format, ...);
-```
-
-Without this declaration, the compiler would not know:
-
-* The function exists.
-* What parameters it accepts.
-* What value it returns.
-
-Header files provide this information.
-
----
-
-# What Exactly Is a Header File?
-
-A header file is simply another source file with the extension:
-
-```text
-.h
-```
-
-Unlike `.c` files, header files usually contain:
-
-* Function declarations
-* Structure declarations
-* Type definitions
-* Constants
-* Macro definitions
-* External variable declarations
-
-Example:
-
-```c
-#ifndef MATH_UTILS_H
-#define MATH_UTILS_H
-
-int add(int a, int b);
-int subtract(int a, int b);
-
-#endif
-```
-
-Notice that there are **no function implementations** here—only declarations.
-
-The actual function definitions are placed inside corresponding `.c` files.
-
----
-
-# How `#include` Works
-
-Suppose the source file is:
-
-```c
-#include "math.h"
-
-int main()
-{
+int main() {
+    int x = 10;
+    if (x >= 5) {
+        return x * 2 + 1;
+    }
     return 0;
 }
 ```
 
-Assume `math.h` contains:
+**Syntax tree** (`mcc --ast`)
 
-```c
-int add(int a, int b);
-int sub(int a, int b);
+```
+Func main()
+  Block
+    Decl x
+      Num 10
+    If
+      BinOp >=
+        Var x
+        Num 5
+      Block
+        Return
+          BinOp +
+            BinOp *
+              Var x
+              Num 2
+            Num 1
+    Return
+      Num 0
 ```
 
-The preprocessor performs a simple text replacement.
+**Assembly** (`mcc`, shortened)
 
-Result:
+```asm
+section .text
 
-```c
-int add(int a, int b);
-int sub(int a, int b);
-
-int main()
-{
-    return 0;
-}
-```
-
-The compiler never sees the original `#include` directive.
-
-It only sees the expanded source code.
-
----
-
-# Textual Substitution
-
-One important concept is that the preprocessor performs **textual substitution**, not compilation.
-
-Think of it as copying and pasting the contents of one file into another.
-
-Conceptually:
-
-```text
-main.c
-
-↓
-
-#include "math.h"
-
-↓
-
-Copy Contents of math.h
-
-↓
-
-Paste Into main.c
-
-↓
-
-Continue Processing
-```
-
-The preprocessor does not understand:
-
-* Variables
-* Functions
-* Classes
-* Loops
-* Syntax
-
-It only manipulates text.
-
----
-
-# Include Processing Flow
-
-```text
-Read Source File
-        │
-        ▼
-Find '#include'
-        │
-        ▼
-Extract File Name
-        │
-        ▼
-Locate Header File
-        │
-        ▼
-Open Header File
-        │
-        ▼
-Read Contents
-        │
-        ▼
-Insert Contents
-        │
-        ▼
-Continue Scanning
-```
-
-Every `#include` directive follows this same sequence.
-
----
-
-# Types of Include Directives
-
-C supports two forms of header inclusion.
-
-## System Headers
-
-```c
-#include <stdio.h>
-```
-
-Angle brackets tell the preprocessor:
-
-> Search only the system include directories.
-
-Typical examples:
-
-* stdio.h
-* stdlib.h
-* string.h
-* math.h
-* time.h
-
----
-
-## User Headers
-
-```c
-#include "student.h"
-```
-
-Quotation marks tell the preprocessor:
-
-1. Search the current project directory.
-2. If not found, search the system include directories.
-
-These are commonly used for project-specific code.
-
-Example:
-
-```text
-project/
-
-main.c
-
-student.h
-
-student.c
+global main
+main:
+    push ebp
+    mov ebp, esp
+    sub esp, 4
+    mov eax, 10
+    mov [ebp-4], eax
+    ...
+.Lret_main:
+    mov esp, ebp
+    pop ebp
+    ret
 ```
 
 ---
 
-# Difference Between `<...>` and `"..."`
+## 📝 Supported Language
 
-| Syntax       | Search Order                                     |
-| ------------ | ------------------------------------------------ |
-| `<header.h>` | System include directories only                  |
-| `"header.h"` | Current directory first, then system directories |
+A small, `int`-only subset of C.
 
-Example:
+| Feature | Supported | Example |
+|---------|:---------:|---------|
+| `int` variables | ✅ | `int x = 5;` |
+| Functions with parameters | ✅ | `int add(int a, int b) { ... }` |
+| Function calls | ✅ | `add(1, 2)` |
+| `return` | ✅ | `return x;` |
+| `if` / `else` | ✅ | `if (x < 3) ... else ...` |
+| `while` | ✅ | `while (i < 5) { ... }` |
+| Blocks | ✅ | `{ ... }` |
+| Assignment | ✅ | `x = x + 1;` |
+| Arithmetic | ✅ | `+  -  *  /` |
+| Comparison | ✅ | `<  <=  >  >=  ==  !=` |
+| Unary | ✅ | `-x`, `!x` |
+| Pointers, arrays, `char`, structs | ❌ | planned later |
+| `for`, `do-while`, `switch` | ❌ | planned later |
+| Block scoping | ❌ | one scope per function |
 
-```c
-#include <stdio.h>
-```
+### Preprocessor features
 
-↓
-
-Search:
-
-```text
-/usr/include/
-
-or
-
-Compiler Include Directory
-```
-
----
-
-```c
-#include "student.h"
-```
-
-↓
-
-Search:
-
-```text
-Current Project Folder
-
-↓
-
-System Include Folder
-```
+| Directive | Supported |
+|-----------|:---------:|
+| `// line` and `/* block */` comments | ✅ |
+| `#define NAME value` | ✅ |
+| `#undef NAME` | ✅ |
+| `#include "file.h"` | ✅ |
+| `#ifdef` / `#ifndef` / `#else` / `#endif` | ✅ |
+| Function-like macros, `#if` expressions, `#include <...>` | ❌ |
 
 ---
 
-# Include Search Paths
+## 🧩 How Each Stage Works
 
-When processing an include directive, the preprocessor searches multiple directories.
+| # | Stage | What it does | Key idea |
+|:-:|-------|--------------|----------|
+| 1 | **Preprocessor** | Strips comments, processes `#` directives, expands macros | Works line by line, keeps line numbers stable |
+| 2 | **Lexer** | Splits text into tokens (`INT`, `IDENT`, `NUM`, `+`, ...) | One pass, longest match for `>=`, `==` |
+| 3 | **Parser** | Builds an abstract syntax tree | Recursive descent, one function per grammar rule |
+| 4 | **Code generator** | Walks the tree, writes assembly | Every expression leaves its result in `eax` |
+| 5 | **Assembler** | Converts assembly text into machine-code bytes | Two passes: collect labels, then encode |
+| 6 | **Linker** | Joins object files, resolves symbols, writes ELF | Relocation patches addresses |
 
-Conceptually:
+### Grammar
 
-```text
-Source File
-
-↓
-
-Current Directory
-
-↓
-
-Additional Include Paths
-
-↓
-
-Compiler Include Directory
-
-↓
-
-Standard Library
+```
+program    = function*
+function   = "int" ident "(" [params] ")" block
+stmt       = "int" ident ["=" expr] ";"
+           | "return" expr ";"
+           | "if" "(" expr ")" stmt ["else" stmt]
+           | "while" "(" expr ")" stmt
+           | block
+           | expr ";"
+expr       = ident "=" expr | equality
+equality   = relational (("==" | "!=") relational)*
+relational = add (("<" | "<=" | ">" | ">=") add)*
+add        = mul (("+" | "-") mul)*
+mul        = unary (("*" | "/") unary)*
+unary      = ("-" | "!" | "+") unary | primary
+primary    = number | ident ["(" args ")"] | "(" expr ")"
 ```
 
-If the file cannot be found:
-
-```text
-Fatal Error:
-
-header file not found
-```
-
-Compilation stops immediately.
+The order of the rules is what makes `*` bind tighter than `+`.
 
 ---
 
-# Nested Includes
+## 🛠️ Code Generation Details
 
-Header files may include other header files.
+### Calling convention (cdecl)
 
-Example:
+| Item | Rule |
+|------|------|
+| Arguments | Pushed right to left |
+| Cleanup | Caller does `add esp, N` |
+| Return value | `eax` |
+| Parameters | `[ebp+8]`, `[ebp+12]`, ... |
+| Local variables | `[ebp-4]`, `[ebp-8]`, ... |
 
-```text
-main.c
+### Stack frame
 
-↓
-
-#include "A.h"
+```
+ high addresses
+ ┌──────────────────┐
+ │  argument 2      │  [ebp+12]
+ │  argument 1      │  [ebp+8]
+ │  return address  │  [ebp+4]
+ │  saved ebp       │  [ebp]     ◄── ebp
+ │  local 1         │  [ebp-4]
+ │  local 2         │  [ebp-8]   ◄── esp
+ └──────────────────┘
+ low addresses
 ```
 
-A.h
+### Instructions the assembler must support
 
-```c
-#include "B.h"
-```
-
-B.h
-
-```c
-#include "C.h"
-```
-
-The preprocessor expands them recursively.
-
-Flow:
-
-```text
-main.c
-
-↓
-
-A.h
-
-↓
-
-B.h
-
-↓
-
-C.h
-```
-
-Nested inclusion is extremely common in large software projects.
+| Group | Instructions |
+|-------|--------------|
+| Data movement | `mov`, `push`, `pop`, `movzx` |
+| Arithmetic | `add`, `sub`, `imul`, `idiv`, `cdq`, `neg` |
+| Comparison | `cmp`, `sete`, `setne`, `setl`, `setle`, `setg`, `setge` |
+| Control flow | `jmp`, `je`, `call`, `ret` |
+| Operands | `eax`, `ecx`, `ebp`, `esp`, `al`, integers, `[ebp±N]` |
 
 ---
 
-# Recursive Expansion
+## 🗺️ Roadmap
 
-The preprocessor continues expanding headers until no include directives remain.
-
-Example:
-
-```text
-main.c
-
-↓
-
-graphics.h
-
-↓
-
-window.h
-
-↓
-
-system.h
-
-↓
-
-config.h
-```
-
-Each included file may include many others.
-
-Large projects can process **hundreds or thousands** of header files during compilation.
+- [x] Common library (error handling, dynamic array, string buffer)
+- [x] Preprocessor: comments, `#define`, `#include`, conditionals
+- [x] Lexer
+- [x] Parser and AST printer
+- [x] Code generator (Intel-syntax x86)
+- [ ] Assembler: lexer, symbol table, instruction encoder
+- [ ] Object file format
+- [ ] Linker: merge sections, resolve symbols, relocations
+- [ ] Real ELF32 output, runnable on Linux
+- [ ] Driver program: `mpp | mcc | mas | mld`
+- [ ] Automated test runner
+- [ ] Stretch: `for` loops, `char`, pointers, arrays, function-like macros
 
 ---
 
-# The Multiple Inclusion Problem
+## 🎓 What I'm Learning
 
-Suppose:
-
-```text
-main.c
-```
-
-includes
-
-```text
-student.h
-```
-
-twice.
-
-```c
-#include "student.h"
-
-#include "student.h"
-```
-
-Without protection, the preprocessor expands the file twice.
-
-Result:
-
-```c
-struct Student
-{
-    int id;
-};
-
-struct Student
-{
-    int id;
-};
-```
-
-Now the compiler encounters duplicate definitions and produces an error.
+- Compiler architecture: lexing, parsing, code generation
+- Low-level programming: stack frames, calling conventions, registers
+- x86 machine-code encoding and ELF file layout
+- Source-code translation across multiple stages
+- Writing clean, modular C with a shared library
 
 ---
 
-# Include Guards
+<div align="center">
 
-To prevent duplicate inclusion, programmers use **Include Guards**.
+**Built from scratch in C • Sep 2025 – Present**
 
-Example:
-
-```c
-#ifndef STUDENT_H
-
-#define STUDENT_H
-
-struct Student
-{
-    int id;
-};
-
-#endif
-```
-
-Explanation:
-
-```text
-Has STUDENT_H been defined?
-
-↓
-
-NO
-
-↓
-
-Define It
-
-↓
-
-Include File
-
-↓
-
-Future Includes Skip Entire File
-```
-
-Include guards ensure that each header is processed only once during compilation.
-
----
-
-# Include Guard Workflow
-
-```text
-Open Header
-
-↓
-
-Check Macro
-
-↓
-
-Already Defined?
-
-↓
-
-YES ─────────► Skip File
-
-↓
-
-NO
-
-↓
-
-Define Macro
-
-↓
-
-Process Header
-
-↓
-
-Continue
-```
-
-This simple technique prevents multiple-definition errors in almost every C project.
-
----
-
-# How GCC Handles `#include`
-
-Although GCC is far more sophisticated, the high-level process is similar:
-
-```text
-Read Source
-
-↓
-
-Find #include
-
-↓
-
-Locate Header
-
-↓
-
-Open Header
-
-↓
-
-Expand Header
-
-↓
-
-Expand Nested Headers
-
-↓
-
-Generate Preprocessed File
-```
-
-Our implementation follows the same conceptual pipeline, but in a simplified and educational manner.
-
----
-
-# How This Project Will Implement `#include`
-
-The `Mini Preprocessor` will process header inclusion in several stages.
-
-### Step 1
-
-Read the source file.
-
-↓
-
-### Step 2
-
-Detect lines beginning with:
-
-```text
-#include
-```
-
-↓
-
-### Step 3
-
-Extract the filename.
-
-↓
-
-### Step 4
-
-Locate the file.
-
-↓
-
-### Step 5
-
-Open the header.
-
-↓
-
-### Step 6
-
-Read its contents.
-
-↓
-
-### Step 7
-
-Replace the directive with the header's contents.
-
-↓
-
-### Step 8
-
-Continue scanning the remaining source.
-
----
-
-# Architecture of the Include Handler
-
-```text
-                 Source File
-                      │
-                      ▼
-             Include Detector
-                      │
-                      ▼
-             Filename Extractor
-                      │
-                      ▼
-             File Locator
-                      │
-                      ▼
-             Header Reader
-                      │
-                      ▼
-            Include Expander
-                      │
-                      ▼
-            Output Generator
-```
-
-Each module performs a single task, making the implementation easier to understand and extend.
-
----
-
-# Macros (`#define`)
-
-Macros are one of the most powerful features provided by the C preprocessor.
-
-Unlike variables or functions, macros are **not part of the C language itself**. They exist only during the preprocessing stage.
-
-A macro instructs the preprocessor to replace one piece of text with another **before the compiler begins compilation**.
-
-The compiler never sees macro definitions—it only sees the expanded source code produced by the preprocessor.
-
----
-
-# What is a Macro?
-
-A macro is a rule that tells the preprocessor:
-
-> "Whenever you encounter this token, replace it with the following text."
-
-For example:
-
-```c
-#define PI 3.141592653589793
-```
-
-Here:
-
-* **Macro Name:** `PI`
-* **Replacement Text:** `3.141592653589793`
-
-Whenever the preprocessor encounters the token `PI`, it replaces it with the replacement text.
-
-Example:
-
-```c
-#define PI 3.141592653589793
-
-float area = PI * r * r;
-```
-
-After preprocessing:
-
-```c
-float area = 3.141592653589793 * r * r;
-```
-
-Notice that the compiler never sees `PI`.
-
----
-
-# Why Use Macros?
-
-Macros were introduced to improve readability and maintainability.
-
-Imagine writing:
-
-```c
-3.141592653589793
-```
-
-hundreds of times.
-
-Instead, we define:
-
-```c
-#define PI 3.141592653589793
-```
-
-Now the source becomes:
-
-```c
-float circumference = 2 * PI * r;
-```
-
-Benefits:
-
-* Improved readability
-* Easy maintenance
-* Single point of modification
-* Reduced typing errors
-* Symbolic representation of constants
-
----
-
-# Macro Expansion
-
-The process of replacing a macro with its replacement text is called **macro expansion**.
-
-Example:
-
-Input:
-
-```c
-#define MAX 100
-
-int array[MAX];
-```
-
-Expansion:
-
-```c
-int array[100];
-```
-
-The macro definition itself disappears from the output.
-
----
-
-# Internal View of Macro Expansion
-
-Conceptually, the preprocessor performs the following steps:
-
-```text
-Read Source File
-        │
-        ▼
-Find #define
-        │
-        ▼
-Store Macro Definition
-        │
-        ▼
-Continue Reading
-        │
-        ▼
-Encounter Macro Name
-        │
-        ▼
-Replace Text
-        │
-        ▼
-Continue Scanning
-```
-
-Every occurrence of the macro is replaced before compilation.
-
----
-
-# Object-like Macros
-
-The simplest form of macro is an **object-like macro**.
-
-Syntax:
-
-```c
-#define NAME replacement
-```
-
-Examples:
-
-```c
-#define MAX_SIZE 256
-
-#define BUFFER_LENGTH 1024
-
-#define VERSION 2
-```
-
-Usage:
-
-```c
-char buffer[MAX_SIZE];
-```
-
-Expansion:
-
-```c
-char buffer[256];
-```
-
----
-
-# Function-like Macros
-
-Macros can also accept parameters.
-
-Syntax:
-
-```c
-#define NAME(parameters) replacement
-```
-
-Example:
-
-```c
-#define SQUARE(x) ((x) * (x))
-```
-
-Usage:
-
-```c
-int value = SQUARE(5);
-```
-
-Expansion:
-
-```c
-int value = ((5) * (5));
-```
-
-Notice that no function call occurs.
-
-The replacement happens entirely during preprocessing.
-
----
-
-# Function vs Macro
-
-Consider:
-
-Function:
-
-```c
-int square(int x)
-{
-    return x * x;
-}
-```
-
-Call:
-
-```c
-square(5);
-```
-
-Execution:
-
-```text
-Program Running
-
-↓
-
-Function Call
-
-↓
-
-Return Result
-```
-
-Now compare with a macro:
-
-```c
-#define SQUARE(x) ((x) * (x))
-```
-
-Usage:
-
-```c
-SQUARE(5)
-```
-
-Expansion:
-
-```c
-((5) * (5))
-```
-
-The compiler sees only the expanded expression.
-
-No function exists.
-
-No function call occurs.
-
----
-
-# Macro Expansion Example
-
-Input:
-
-```c
-#define LENGTH 20
-
-#define WIDTH 10
-
-int area = LENGTH * WIDTH;
-```
-
-Output:
-
-```c
-int area = 20 * 10;
-```
-
-The macro definitions themselves are removed from the final preprocessed file.
-
----
-
-# Multiple Macro Expansion
-
-Example:
-
-```c
-#define PI 3.14
-
-#define TWO_PI (2 * PI)
-
-float value = TWO_PI;
-```
-
-Expansion:
-
-Step 1:
-
-```c
-float value = (2 * PI);
-```
-
-Step 2:
-
-```c
-float value = (2 * 3.14);
-```
-
-Macros may expand into other macros.
-
-The preprocessor continues expanding until no expandable macros remain.
-
----
-
-# Nested Macro Expansion
-
-Example:
-
-```c
-#define A B
-
-#define B C
-
-#define C 100
-
-int x = A;
-```
-
-Expansion:
-
-```text
-A
-
-↓
-
-B
-
-↓
-
-C
-
-↓
-
-100
-```
-
-Final source:
-
-```c
-int x = 100;
-```
-
----
-
-# Macro Storage
-
-Internally, the preprocessor maintains a table of defined macros.
-
-Conceptually:
-
-| Macro  | Replacement |
-| ------ | ----------- |
-| PI     | 3.14        |
-| MAX    | 100         |
-| BUFFER | 1024        |
-
-Whenever a token matches a macro name, the replacement text is substituted.
-
-Our project will implement a simplified version of this macro table.
-
----
-
-# Macro Processing Workflow
-
-```text
-Read Line
-      │
-      ▼
-Contains #define?
-      │
-      ▼
-YES
-      │
-      ▼
-Extract Name
-      │
-      ▼
-Extract Replacement
-      │
-      ▼
-Store in Macro Table
-      │
-      ▼
-Continue Reading
-```
-
-Later:
-
-```text
-Read Token
-      │
-      ▼
-Exists in Macro Table?
-      │
-      ▼
-YES
-      │
-      ▼
-Replace Token
-```
-
----
-
-# Internal Architecture
-
-```text
-                 Source Code
-                      │
-                      ▼
-              Directive Scanner
-                      │
-                      ▼
-              Macro Parser
-                      │
-                      ▼
-              Macro Table
-                      │
-                      ▼
-             Expansion Engine
-                      │
-                      ▼
-             Output Generator
-```
-
-Each module has a single responsibility, making the implementation modular and easier to understand.
-
----
-
-# Common Macro Pitfalls
-
-Although macros are powerful, careless usage can introduce subtle bugs.
-
-## Missing Parentheses
-
-Incorrect:
-
-```c
-#define SQUARE(x) x * x
-```
-
-Usage:
-
-```c
-SQUARE(2 + 3)
-```
-
-Expansion:
-
-```c
-2 + 3 * 2 + 3
-```
-
-Result:
-
-```text
-11
-```
-
-Expected:
-
-```text
-25
-```
-
-Correct definition:
-
-```c
-#define SQUARE(x) ((x) * (x))
-```
-
-Now expansion becomes:
-
-```c
-((2 + 3) * (2 + 3))
-```
-
-Correct result:
-
-```text
-25
-```
-
----
-
-# Side Effects
-
-Consider:
-
-```c
-#define DOUBLE(x) ((x) + (x))
-```
-
-Usage:
-
-```c
-DOUBLE(i++)
-```
-
-Expansion:
-
-```c
-((i++) + (i++))
-```
-
-The variable is incremented **twice**.
-
-This may lead to undefined or unexpected behavior.
-
-Macros should avoid expressions with side effects.
-
----
-
-# Advantages of Macros
-
-* Faster than function calls for simple substitutions
-* Easy to define symbolic constants
-* Improve readability
-* Eliminate repetitive code
-* No runtime overhead
-* Useful for conditional compilation
-* Widely supported across C compilers
-
----
-
-# Limitations of Macros
-
-* No type checking
-* Harder to debug
-* Can produce confusing error messages
-* Simple text substitution may introduce bugs
-* Expressions require careful parenthesization
-* Difficult to trace after expansion
-
-Because of these limitations, modern C often prefers `const`, `inline` functions, or `enum` where appropriate. However, macros remain essential for preprocessing tasks and low-level programming.
-
----
-
-# Implementation in This Project
-
-The `Mini Preprocessor` will implement macro processing in the following stages:
-
-1. Detect `#define` directives.
-2. Parse the macro name.
-3. Parse the replacement text.
-4. Store the macro in an internal table.
-5. Scan subsequent tokens.
-6. Replace matching tokens with their corresponding replacement text.
-7. Generate the transformed source file.
-
-The initial implementation will support object-like macros first, followed by function-like macros in later iterations.
-
----
+</div>
